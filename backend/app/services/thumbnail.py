@@ -1,12 +1,24 @@
 import io
-from PIL import Image, ImageFilter
+from PIL import Image
 from app.services.storage import get_object_path
 from app.services.minio_service import get_minio
-import os
+from app.config import settings
 
-BUCKET = os.getenv("MINIO_BUCKET", "photos")
-THUMB_MAX_SIZE = 400
-THUMB_QUALITY = 85
+BUCKET = settings.MINIO_BUCKET
+THUMB_MAX_SIZE = settings.THUMB_MAX_SIZE
+THUMB_QUALITY = settings.THUMB_QUALITY
+
+
+def generate_thumbnail_from_buffer(image_data: bytes) -> bytes:
+    img = Image.open(io.BytesIO(image_data))
+    img.thumbnail((THUMB_MAX_SIZE, THUMB_MAX_SIZE), Image.LANCZOS)
+
+    if img.mode in ("RGBA", "P"):
+        img = img.convert("RGB")
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=THUMB_QUALITY)
+    return buf.getvalue()
 
 
 def generate_thumbnail(session_id: str, file_id: str, filename: str) -> bytes:
@@ -17,15 +29,7 @@ def generate_thumbnail(session_id: str, file_id: str, filename: str) -> bytes:
     response.close()
     response.release_conn()
 
-    img = Image.open(io.BytesIO(image_data))
-    img.thumbnail((THUMB_MAX_SIZE, THUMB_MAX_SIZE), Image.LANCZOS)
-
-    if img.mode in ("RGBA", "P"):
-        img = img.convert("RGB")
-
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=THUMB_QUALITY)
-    return buf.getvalue()
+    return generate_thumbnail_from_buffer(image_data)
 
 
 def upload_thumbnail(session_id: str, file_id: str, data: bytes):

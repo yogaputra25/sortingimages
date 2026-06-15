@@ -18,7 +18,10 @@ RUN pip install --no-cache-dir --timeout 120 \
     scikit-learn>=1.3.0 \
     numpy>=1.24.0 \
     python-multipart>=0.0.5 \
-    aiofiles>=23.0.0
+    aiofiles>=23.0.0 \
+    faiss-cpu>=1.7.0 \
+    sqlalchemy>=2.0.0 \
+    aiosqlite>=0.19.0
 
 RUN pip install --no-cache-dir --timeout 300 insightface easyocr
 

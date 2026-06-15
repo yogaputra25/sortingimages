@@ -1,6 +1,10 @@
 <template>
   <div class="sort-page">
     <div v-if="loading" class="sort-loading">Loading photos...</div>
+    <div v-else-if="processingImages" class="sort-loading">
+      Processing {{ pendingCount }} photos... (face detection)
+      <div class="processing-bar"><div class="processing-fill" :style="{ width: processingPercent + '%' }"></div></div>
+    </div>
     <template v-else>
       <div class="sort-sidebar">
         <FaceGroupPanel
@@ -13,17 +17,20 @@
           @split="splitGroup"
         />
       </div>
-      <div class="sort-toolbar">
-        <button class="btn" :disabled="processing" @click="triggerProcessing">
-          {{ processing ? 'Processing...' : 'Process All' }}
-        </button>
-        <span v-if="processing" class="process-status">{{ processStatus }}</span>
-      </div>
-      <div class="sort-main">
-        <div v-if="allPhotos.length === 0" class="sort-empty">
-          No photos found. Upload some photos first.
+      <div class="sort-body">
+        <div class="sort-toolbar">
+          <button class="btn" :disabled="batchProcessing" @click="triggerProcessing">
+            {{ batchProcessing ? 'Processing...' : 'OCR & Color' }}
+          </button>
+          <span v-if="batchProcessing" class="process-status">{{ processStatus }}</span>
+          <span class="photo-count">{{ filteredPhotos.length }} photos</span>
         </div>
-        <GalleryGrid v-else :photos="filteredPhotos" @preview="openPreview" />
+        <div class="sort-main">
+          <div v-if="filteredPhotos.length === 0" class="sort-empty">
+            No photos found. Upload some photos first.
+          </div>
+          <GalleryGrid v-else :photos="filteredPhotos" @preview="openPreview" />
+        </div>
       </div>
     </template>
     <PreviewModal :visible="previewVisible" :image-url="previewUrl" :photo="previewPhoto" @close="previewVisible = false" />
@@ -35,10 +42,17 @@ import { ref, computed, onMounted } from 'vue'
 import FaceGroupPanel from '~/components/FaceGroupPanel.vue'
 import GalleryGrid from '~/components/GalleryGrid.vue'
 import PreviewModal from '~/components/PreviewModal.vue'
-import { listPhotos, getDownloadUrl, getApiBase, triggerBatchProcess, getProcessStatus } from '~/composables/useApi'
+import {
+  listPhotos,
+  getDownloadUrl,
+  getApiBase,
+  getPhotoStatus,
+  triggerBatchProcess,
+  getProcessStatus,
+} from '~/composables/useApi'
 
 interface Group { groupId: string; name: string; type: string; photoIds: string[] }
-interface Photo { fileId: string; filename: string; thumbnailUrl: string; bibNumber?: string; groupName?: string }
+interface Photo { fileId: string; filename: string; thumbnailUrl: string; bibNumber?: string; groupName?: string; faces_count?: number; processed?: boolean }
 
 const groups = ref<Group[]>([])
 const allPhotos = ref<Photo[]>([])
@@ -47,11 +61,19 @@ const previewVisible = ref(false)
 const previewUrl = ref('')
 const previewPhoto = ref<any>(null)
 const loading = ref(true)
+const processingImages = ref(false)
+const pendingCount = ref(0)
+const processedCount = ref(0)
 
 const apiBase = getApiBase()
 const sessionId = localStorage.getItem('currentSessionId') || 'default'
-const processing = ref(false)
+const batchProcessing = ref(false)
 const processStatus = ref('')
+
+const processingPercent = computed(() => {
+  if (pendingCount.value === 0) return 100
+  return Math.round((processedCount.value / pendingCount.value) * 100)
+})
 
 const filteredPhotos = computed(() => {
   if (!selectedGroupId.value) return allPhotos.value
@@ -60,31 +82,70 @@ const filteredPhotos = computed(() => {
   return allPhotos.value.filter(p => group.photoIds.includes(p.fileId))
 })
 
+async function waitForFaces() {
+  const unprocessed = allPhotos.value.filter(p => !p.processed)
+  if (unprocessed.length === 0) return
+
+  processingImages.value = true
+  pendingCount.value = unprocessed.length
+  processedCount.value = 0
+
+  for (const photo of unprocessed) {
+    const done = await pollStatus(photo.fileId)
+    if (done) processedCount.value++
+  }
+
+  processingImages.value = false
+  await loadGroups()
+}
+
+async function pollStatus(fileId: string, timeoutMs = 60000): Promise<boolean> {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const status = await getPhotoStatus(fileId)
+      if (status.processed) return true
+    } catch {}
+    await new Promise(r => setTimeout(r, 1500))
+  }
+  return false
+}
+
+async function loadGroups() {
+  try {
+    const res = await fetch(`${apiBase}/api/photos/groups?session_id=${sessionId}`)
+    if (res.ok) {
+      const data = await res.json()
+      groups.value = data.groups || []
+    }
+  } catch {}
+}
+
 async function triggerProcessing() {
-  processing.value = true
+  batchProcessing.value = true
   processStatus.value = 'Starting...'
   try {
     await triggerBatchProcess(sessionId)
     processStatus.value = 'Processing...'
     const startTime = Date.now()
-const poll = setInterval(async () => {
-  if (!processing.value) { clearInterval(poll); return }
-  if (Date.now() - startTime > 60000) {
-    clearInterval(poll)
-    processing.value = false
-    processStatus.value = 'Timeout'
-    return
-  }
-  const done = await checkAllProcessed()
-  if (done) {
-    clearInterval(poll)
-    processing.value = false
-    processStatus.value = 'Done'
-    window.location.reload()
-  }
-}, 2000)
+    const poll = setInterval(async () => {
+      if (!batchProcessing.value) { clearInterval(poll); return }
+      if (Date.now() - startTime > 120000) {
+        clearInterval(poll)
+        batchProcessing.value = false
+        processStatus.value = 'Timeout'
+        return
+      }
+      const done = await checkAllProcessed()
+      if (done) {
+        clearInterval(poll)
+        batchProcessing.value = false
+        processStatus.value = 'Done'
+        window.location.reload()
+      }
+    }, 2000)
   } catch (e) {
-    processing.value = false
+    batchProcessing.value = false
     processStatus.value = 'Failed'
     console.error('Batch process failed', e)
   }
@@ -106,27 +167,16 @@ async function checkAllProcessed(): Promise<boolean> {
 onMounted(async () => {
   try {
     const photos = await listPhotos(sessionId)
-    allPhotos.value = photos.map((p: any) => {
-      const parts = p.key.split('/').pop() || ''
-      const idx = parts.indexOf('_')
-      const fileId = idx > 0 ? parts.substring(0, idx) : parts
-      const filename = idx > 0 ? parts.substring(idx + 1) : parts
-      return {
-        fileId,
-        filename,
-        thumbnailUrl: `${apiBase}/api/photos/${fileId}/thumbnail?session_id=${sessionId}&filename=${encodeURIComponent(filename)}`,
-      }
-    })
-    try {
-      const res = await fetch(`${apiBase}/api/photos/groups?session_id=${sessionId}`)
-      if (res.ok) {
-        const data = await res.json()
-        groups.value = data.groups || []
-      }
-    } catch {}
-    if (allPhotos.value.length > 0 && groups.value.length === 0) {
-      triggerProcessing()
-    }
+    allPhotos.value = photos.map((p: any) => ({
+      fileId: p.photo_id,
+      filename: p.file_name,
+      faces_count: p.faces_count || 0,
+      processed: p.processed || p.faces_count > 0,
+      thumbnailUrl: `${apiBase}/api/photos/${p.photo_id}/thumbnail?session_id=${sessionId}`,
+    }))
+
+    await waitForFaces()
+    await loadGroups()
   } catch (e) {
     console.error('Failed to load photos', e)
   } finally {
@@ -170,12 +220,16 @@ function openPreview(photo: any) {
 
 <style scoped>
 .sort-page { display: flex; height: 100vh; }
-.sort-loading { margin: auto; font-size: 18px; color: #888; }
+.sort-loading { margin: auto; font-size: 18px; color: #888; text-align: center; }
+.sort-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 .sort-empty { margin: auto; text-align: center; font-size: 16px; color: #888; padding: 40px; }
 .sort-sidebar { width: 300px; border-right: 1px solid #eee; overflow-y: auto; }
 .sort-main { flex: 1; overflow: hidden; display: flex; }
 .sort-toolbar { padding: 8px 16px; border-bottom: 1px solid #eee; display: flex; align-items: center; gap: 8px; }
 .process-status { font-size: 12px; color: #888; }
+.photo-count { margin-left: auto; font-size: 13px; color: #888; }
 .btn { padding: 6px 12px; border: 1px solid #ccc; background: #fff; border-radius: 4px; cursor: pointer; font-size: 13px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.processing-bar { width: 200px; height: 8px; background: #e0e0e0; border-radius: 4px; overflow: hidden; margin: 12px auto; }
+.processing-fill { height: 100%; background: #4a90d9; transition: width 0.3s; }
 </style>

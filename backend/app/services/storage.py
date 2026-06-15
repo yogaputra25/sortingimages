@@ -1,12 +1,12 @@
 import io
 import uuid
 import json
-import os
 from datetime import timedelta
 from minio import Minio
 from app.services.minio_service import get_minio
+from app.config import settings
 
-BUCKET = os.getenv("MINIO_BUCKET", "photos")
+BUCKET = settings.MINIO_BUCKET
 
 
 def generate_file_id() -> str:

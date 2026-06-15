@@ -1,12 +1,12 @@
 import io
-import os
 import numpy as np
 from PIL import Image
 from sklearn.cluster import KMeans
+from app.config import settings
 from app.services.minio_service import get_minio
 from app.services.storage import get_object_path
 
-BUCKET = os.getenv("MINIO_BUCKET", "photos")
+BUCKET = settings.MINIO_BUCKET
 
 
 def _crop_body_region(img: Image.Image, face_bbox: list[float] | None, face_height_factor: float = 2.0) -> Image.Image:

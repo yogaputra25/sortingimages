@@ -1,8 +1,8 @@
-import io
 import json
-import os
+import io
 import asyncio
 from fastapi import APIRouter
+from app.config import settings
 from app.services.thumbnail import generate_thumbnail, upload_thumbnail
 from app.services.face_detection import detect_faces
 from app.services.ocr import read_bib_number
@@ -11,7 +11,7 @@ from app.services.storage import upload_result_json
 from app.routers.ws import broadcast_progress
 
 router = APIRouter()
-BUCKET = os.getenv("MINIO_BUCKET", "photos")
+BUCKET = settings.MINIO_BUCKET
 
 _process_status: dict[str, dict] = {}
 

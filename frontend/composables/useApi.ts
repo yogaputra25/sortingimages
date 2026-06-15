@@ -18,7 +18,7 @@ export async function uploadFile(file: File, sessionId: string, onProgress?: (pc
   const form = new FormData()
   form.append('file', file)
   form.append('session_id', sessionId)
-  return new Promise<{ fileId: string; filename: string; size: number }>((resolve, reject) => {
+  return new Promise<{ fileId: string; filename: string; size: number; faces_detected: number }>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.upload.onprogress = (e) => {
       if (e.total && onProgress) onProgress(Math.round((e.loaded / e.total) * 100))
@@ -36,7 +36,22 @@ export async function uploadFile(file: File, sessionId: string, onProgress?: (pc
 export async function listPhotos(sessionId: string) {
   const res = await fetch(`${_apiBase}/api/photos?session_id=${encodeURIComponent(sessionId)}`)
   const data = await res.json()
-  return data.photos as any[]
+  return data.data || data.photos || []
+}
+
+export async function getPhotoStatus(photoId: string) {
+  const res = await fetch(`${_apiBase}/api/photos/${photoId}/status`)
+  return res.json()
+}
+
+export async function waitForPhotoProcessed(photoId: string, timeoutMs = 30000): Promise<boolean> {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    const status = await getPhotoStatus(photoId)
+    if (status.processed) return true
+    await new Promise(r => setTimeout(r, 1000))
+  }
+  return false
 }
 
 export function getDownloadUrl(fileId: string, sessionId: string, filename = 'photo.jpg') {
@@ -44,7 +59,8 @@ export function getDownloadUrl(fileId: string, sessionId: string, filename = 'ph
 }
 
 export async function deletePhoto(fileId: string, sessionId: string) {
-  await fetch(`${_apiBase}/api/photos/${fileId}?session_id=${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+  const res = await fetch(`${_apiBase}/api/photos/${fileId}?session_id=${encodeURIComponent(sessionId)}`, { method: 'DELETE' })
+  return res.json()
 }
 
 export async function triggerBatchProcess(sessionId: string) {
@@ -59,15 +75,18 @@ export async function getProcessStatus(fileId: string) {
 export async function searchByBib(q: string, sessionId: string) {
   const res = await fetch(`${_apiBase}/api/search/bib?q=${encodeURIComponent(q)}&session_id=${encodeURIComponent(sessionId)}`)
   const data = await res.json()
-  return data.results as any[]
+  return data.results || []
 }
 
 export async function searchByFace(file: File, sessionId: string) {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(`${_apiBase}/api/search/face?session_id=${encodeURIComponent(sessionId)}`, { method: 'POST', body: form })
+  const res = await fetch(`${_apiBase}/api/search/face?session_id=${encodeURIComponent(sessionId)}`, {
+    method: 'POST',
+    body: form,
+  })
   const data = await res.json()
-  return data.results as any[]
+  return data.data || data.results || []
 }
 
 export async function exportZip(groups: Record<string, string[]>, sessionId: string) {
